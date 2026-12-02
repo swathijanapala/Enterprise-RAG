@@ -73,7 +73,7 @@ define user ask capabilities
   "what are your capabilities"
 
 define bot explain capabilities
-  "I'm an Enterprise AI Assistant with deep expertise in: Kubernetes (deployment, scaling, networking, operators), Intel Hardware (CPUs, FPGAs, SRIOV, NICs), Enterprise Networking (SDN, VLANs, BGP, routing). Ask me anything in these areas!"
+  "I'm an Enterprise AI Assistant with deep expertise in: Kubernetes (Jobs, CronJobs, work queues, autoscaling, monitoring), Databricks job management (CLI, SDK, REST API), Intel Hardware (CPUs, FPGAs, SRIOV, NICs), Enterprise Networking (SDN, VLANs, BGP, routing). Ask me anything in these areas!"
 
 define flow capabilities
   user ask capabilities

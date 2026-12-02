@@ -1,7 +1,7 @@
 # ==============================================================================
 # ENTERPRISE AGENTIC RAG - REQUIREMENTS (Local, No GCP)
 # ==============================================================================
-# Stage 5 — LLM Gateway. Grows one stage at a time as the course progresses.
+# Stage 6 — Evals (final). Grows one stage at a time as the course progresses.
 
 # --- CORE API & WEB FRAMEWORK ---
 fastapi                     # High-performance web framework for the API
@@ -48,3 +48,7 @@ langchain-google-vertexai   # Required shim for NeMo Guardrails internal import 
 
 # --- LLM GATEWAY ---
 openai                      # OpenAI-compatible SDK, pointed at Cloudflare AI Gateway (cache, retries, logs; replaces Portkey)
+
+# --- EVALUATION (EVALS) ---
+ragas                       # RAG evaluation metrics (Faithfulness, Relevancy, Context Precision/Recall, Correctness)
+pandas                      # DataFrames for the eval dashboard's result tables

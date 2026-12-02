@@ -28,6 +28,17 @@ class Settings:
     GROQ_GUARD_MODEL = "openai/gpt-oss-20b"  # LLM handed to NeMo (intent matching itself is embeddings-only)
     GROQ_FALLBACK_API_KEY = os.getenv("GROQ_FALLBACK_API_KEY")
 
+    # --- ASSISTANT SCOPE ---
+    # What the assistant answers about. Must match the documents in DATA/true_data: if a topic
+    # is in the knowledge base but missing here, the planner wrongly refuses it as off-topic
+    # (found by the Stage 6 evals: Databricks and Redis-work-queue questions were refused).
+    ASSISTANT_SCOPE = (
+        "Kubernetes (workloads, Jobs and CronJobs, parallel work queues, pod autoscaling, "
+        "job monitoring, local clusters, and tools used with it such as kubectl, Minikube, "
+        "Redis-based work queues and the Metrics Server), Databricks job management "
+        "(CLI, SDK, REST API), Intel hardware, and enterprise networking"
+    )
+
     # --- PROMPT-INJECTION CLASSIFIER (GROQ) ---
     # Llama Prompt Guard 2 returns a jailbreak probability (0..1) instead of chat text.
     PROMPT_GUARD_MODEL = "meta-llama/llama-prompt-guard-2-86m"
@@ -43,6 +54,15 @@ class Settings:
     GATEWAY_MAX_ATTEMPTS = 3                            # 1 try + 2 retries per model (Cloudflare max: 5)
     GATEWAY_RETRY_DELAY_MS = 1000                       # first retry delay, grows exponentially
     GATEWAY_CACHE_TTL = 3600                            # seconds a cached response stays valid (min 60)
+
+    # --- EVALS (Stage 6) ---
+    # The judge LLM scores answers. A separate key (JUDGE_GROQ) keeps eval runs from using up
+    # the live app's Groq rate limit; the main key is used if it isn't set.
+    JUDGE_API_KEY = os.getenv("JUDGE_GROQ") or GROQ_API_KEY
+    # Course used llama-3.1-8b-instant (not on this account). Override in .env, e.g. when a
+    # model's daily token quota is used up: JUDGE_MODEL=openai/gpt-oss-120b
+    JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-oss-20b")
+    EVAL_API_URL = os.getenv("EVAL_API_URL", "http://localhost:8000/query")
 
     # --- OBSERVABILITY ---
     LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING", "true")

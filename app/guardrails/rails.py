@@ -37,8 +37,8 @@ def prompt_guard_score(message: str) -> float:
 def initialize_rails() -> None:
     """
     Build the NeMo LLMRails singleton at app startup.
-    Uses a small, fast model (settings.GROQ_GUARD_MODEL) for intent classification
-    at the gate. The heavier settings.GROQ_MODEL is reserved for the RAG pipeline.
+    Intents are matched by embeddings only (see YAML_CONTENT); NeMo still requires an LLM,
+    so it gets the small settings.GROQ_GUARD_MODEL, called directly (not via the gateway).
     """
     global _rails
 
@@ -55,8 +55,6 @@ def initialize_rails() -> None:
 
     _rails = LLMRails(config, llm=guard_llm)
     logfire.info(f"🛡️ NeMo Guardrails initialised ({settings.GROQ_GUARD_MODEL}).")
-    
-    
 
 
 def guard(message: str) -> tuple[bool, str | None]:

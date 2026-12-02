@@ -1,10 +1,6 @@
 import logfire
-from app.agents.state import AgentState
-from app.config import settings
-from langchain_groq import ChatGroq
-
-# Direct Groq call — the LLM Gateway (Portkey routing/fallback/caching) arrives in a later stage
-llm = ChatGroq(api_key=settings.GROQ_API_KEY, model=settings.GROQ_MODEL, temperature=0.1)
+from app.agents.state import AgentState, split_history
+from app.gateway import complete
 
 # Layer 3 of the guardrails: even if a message slips past the gate in main.py,
 # the answering model itself refuses to leave its scope or change persona.
@@ -30,23 +26,17 @@ def generate_node(state: AgentState):
     """
     query = state["current_query"]
 
-    history_str = ""
-    for msg in state["messages"][:-1]:
-        role = "User" if msg["role"] == "user" else "Assistant"
-        history_str += f"{role}: {msg['content']}\n"
-
-    user_msg = state["messages"][-1]["content"] if state["messages"] else ""
-
     if query == "OFF_TOPIC":
         # Fixed reply, no LLM call: off-topic requests cost nothing beyond the planner.
         logfire.info("Off-topic request declined without an LLM call.")
-        content = OFF_TOPIC_REPLY
         return {
-            "final_answer": content,
+            "final_answer": OFF_TOPIC_REPLY,
             "status": state["status"],
             "plan": state["plan"],
-            "messages": [{"role": "assistant", "content": content}]
+            "messages": [{"role": "assistant", "content": OFF_TOPIC_REPLY}]
         }
+
+    history_str, user_msg = split_history(state["messages"])
 
     if query == "CONVERSATIONAL":
         logfire.info("Generating conversational response using memory.")
@@ -88,18 +78,22 @@ def generate_node(state: AgentState):
         "{user_msg}"
         """
 
+    # Errors propagate to main.py, which logs them and returns a friendly error response.
     with logfire.span("✍️ LLM Synthesis"):
-        try:
-            content = llm.invoke(prompt).content
-            logfire.info("✅ Response synthesised via LLM.")
+        result = complete(prompt, temperature=0.1, feature="responder")
 
-            return {
-                "final_answer": content,
-                "status": "Response generated.",
-                "plan": state["plan"],
-                "messages": [{"role": "assistant", "content": content}]
-            }
+    plan_update = list(state["plan"])
+    if result.cache_hit:
+        plan_update.append("Cache: Hit ⚡")
+        status = "Cache hit — instant response."
+    else:
+        status = "Response generated."
+    if result.used_fallback:
+        plan_update.append(f"Fallback model: {result.model}")
 
-        except Exception as e:
-            logfire.error(f"LLM Generation failed: {e}")
-            raise e
+    return {
+        "final_answer": result.content,
+        "status": status,
+        "plan": plan_update,
+        "messages": [{"role": "assistant", "content": result.content}]
+    }

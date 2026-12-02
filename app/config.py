@@ -25,7 +25,7 @@ class Settings:
     # --- REASONING ENGINE (GROQ) ---
     GROQ_API_KEY = os.getenv("GROQ_API_KEY")
     GROQ_MODEL = "openai/gpt-oss-120b"
-    GROQ_GUARD_MODEL = "openai/gpt-oss-20b"  # small, fast model for the guardrails gate (llama-3.1-8b-instant isn't available on this account)
+    GROQ_GUARD_MODEL = "openai/gpt-oss-20b"  # LLM handed to NeMo (intent matching itself is embeddings-only)
     GROQ_FALLBACK_API_KEY = os.getenv("GROQ_FALLBACK_API_KEY")
 
     # --- PROMPT-INJECTION CLASSIFIER (GROQ) ---
@@ -33,22 +33,28 @@ class Settings:
     PROMPT_GUARD_MODEL = "meta-llama/llama-prompt-guard-2-86m"
     PROMPT_GUARD_THRESHOLD = 0.5  # block when score > this
 
-    # --- LLM GATEWAY (PORTKEY) ---
-    PORTKEY_API_KEY = os.getenv("PORTKEY_API_KEY")
-    GROQ_SLUG =  "rag"     # primary: @rag/llama-3.3-70b-versatile
-    GROQ_SLUG_2 = "brag"  # fallback: @brag/llama-3.1-8b-instant
+    # --- LLM GATEWAY (CLOUDFLARE AI GATEWAY) ---
+    # The course uses Portkey; its signup was closed, so we use Cloudflare AI Gateway.
+    CF_ACCOUNT_ID = os.getenv("CF_ACCOUNT_ID")
+    CF_GATEWAY_ID = os.getenv("CF_GATEWAY_ID")
+    CF_AIG_TOKEN = os.getenv("CF_AIG_TOKEN")            # gateway auth token (cf-aig-authorization)
+    GATEWAY_PRIMARY_MODEL = GROQ_MODEL                  # openai/gpt-oss-120b
+    GATEWAY_FALLBACK_MODEL = "openai/gpt-oss-20b"
+    GATEWAY_MAX_ATTEMPTS = 3                            # 1 try + 2 retries per model (Cloudflare max: 5)
+    GATEWAY_RETRY_DELAY_MS = 1000                       # first retry delay, grows exponentially
+    GATEWAY_CACHE_TTL = 3600                            # seconds a cached response stays valid (min 60)
 
-    
     # --- OBSERVABILITY ---
     LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING", "true")
-    LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY")
+    LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY", "")
     LANGSMITH_PROJECT = os.getenv("LANGSMITH_PROJECT", "rag_scale_test")
     LANGSMITH_ENDPOINT = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
 
-# Apply LangChain environment variables for automatic tracing
-os.environ["LANGCHAIN_TRACING_V2"] = os.getenv("LANGSMITH_TRACING", "true")
-os.environ["LANGCHAIN_API_KEY"] = os.getenv("LANGSMITH_API_KEY", "")
-os.environ["LANGCHAIN_PROJECT"] = os.getenv("LANGSMITH_PROJECT", "rag_scale_test")
-os.environ["LANGCHAIN_ENDPOINT"] = os.getenv("LANGSMITH_ENDPOINT", "https://api.smith.langchain.com")
 
 settings = Settings()
+
+# Apply LangChain environment variables for automatic tracing
+os.environ["LANGCHAIN_TRACING_V2"] = settings.LANGSMITH_TRACING
+os.environ["LANGCHAIN_API_KEY"] = settings.LANGSMITH_API_KEY
+os.environ["LANGCHAIN_PROJECT"] = settings.LANGSMITH_PROJECT
+os.environ["LANGCHAIN_ENDPOINT"] = settings.LANGSMITH_ENDPOINT

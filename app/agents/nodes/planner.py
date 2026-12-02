@@ -1,22 +1,13 @@
-from app.agents.state import AgentState
-from app.config import settings
-from langchain_groq import ChatGroq
 import logfire
+from app.agents.state import AgentState, split_history
+from app.gateway import complete
 
-# Direct Groq call — the LLM Gateway (Portkey routing/fallback/caching) arrives in a later stage
-llm = ChatGroq(api_key=settings.GROQ_API_KEY, model=settings.GROQ_MODEL, temperature=0)
 
 def planner_node(state: AgentState):
     """
     The Planner determines if a search is needed based on the ENTIRE conversation.
     """
-    # Get the conversation history (excluding the latest message)
-    history = ""
-    for msg in state["messages"][:-1]:
-        role = "User" if msg["role"] == "user" else "Assistant"
-        history += f"{role}: {msg['content']}\n"
-
-    user_message = state["messages"][-1]["content"] if state["messages"] else ""
+    history, user_message = split_history(state["messages"])
 
     prompt = f"""
     You are an intelligent Assistant Planner.
@@ -37,7 +28,7 @@ def planner_node(state: AgentState):
     """
 
     with logfire.span("🧠 Planner Decision"):
-        decision = llm.invoke(prompt).content.strip()
+        decision = complete(prompt, temperature=0, feature="planner").content.strip()
         logfire.info(f"Intent identified: {decision}")
 
     if decision == "CONVERSATIONAL":

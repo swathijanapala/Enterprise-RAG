@@ -39,6 +39,7 @@ def query_api(question: str, thread_id: str) -> dict:
     resp = requests.post(
         settings.EVAL_API_URL,
         json={"q": question, "thread_id": thread_id},
+        headers={"Authorization": f"Bearer {settings.RAG_API_KEY}"},   # the API requires the key
         timeout=REQUEST_TIMEOUT,
     )
     resp.raise_for_status()

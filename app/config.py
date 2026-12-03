@@ -1,4 +1,6 @@
 import os
+from urllib.parse import quote
+
 from dotenv import load_dotenv
 
 # Load environment variables
@@ -10,12 +12,14 @@ class Settings:
 
     # --- EMBEDDING MODEL (pinned) ---
     # Ingestion and queries MUST use the same model, so there is no automatic fallback.
+    #   "jina"   -> jina-embeddings-v3 via API, 1024-dim (default: stateless, no PyTorch in the image)
     #   "gemini" -> gemini-embedding-2-preview, 3072-dim
     #   "local"  -> sentence-transformers all-mpnet-base-v2, 768-dim
-    # If you change this, re-run ingestion with --wipe.
-    # "local" is the default because it runs on this machine: no API key, quota or outage
-    # can break retrieval at query time.
-    EMBEDDING_MODEL = "local"
+    # If you change this, re-run ingestion with --wipe (vectors from different models don't mix).
+    EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "jina").strip().lower()
+
+    # --- JINA AI (embeddings + reranker) ---
+    JINA_API_KEY = (os.getenv("JINA_API_KEY") or "").strip()
 
     # --- VECTOR DB (QDRANT) ---
     QDRANT_URL = os.getenv("QDRANT_CLUSTER_ENDPOINT")
@@ -64,6 +68,39 @@ class Settings:
     JUDGE_MODEL = os.getenv("JUDGE_MODEL", "openai/gpt-oss-20b")
     EVAL_API_URL = os.getenv("EVAL_API_URL", "http://localhost:8000/query")
 
+    # --- CONVERSATION MEMORY (Neon Postgres) ---
+    # Neon connection string. Empty = in-memory MemorySaver (lost on restart, not shared
+    # between containers). Set it for any deployment.
+    POSTGRES_URI = (os.getenv("POSTGRES_URI") or "").strip()
+
+    # --- RATE-LIMIT STORE (Upstash Redis) ---
+    # Counters shared by every API container behind a load balancer. Empty = in-memory counters.
+    UPSTASH_REDIS_REST_URL = (os.getenv("UPSTASH_REDIS_REST_URL") or "").strip().rstrip("/")
+    UPSTASH_REDIS_REST_TOKEN = (os.getenv("UPSTASH_REDIS_REST_TOKEN") or "").strip()
+
+    @property
+    def redis_url(self) -> str:
+        """TLS Redis URL built from the Upstash REST credentials (same host; the token is the password)."""
+        if not (self.UPSTASH_REDIS_REST_URL and self.UPSTASH_REDIS_REST_TOKEN):
+            return ""
+        host = self.UPSTASH_REDIS_REST_URL.removeprefix("https://").removeprefix("http://")
+        return f"rediss://default:{quote(self.UPSTASH_REDIS_REST_TOKEN, safe='')}@{host}:6379"
+
+    # --- API SECURITY ---
+    # Clients must send "Authorization: Bearer <RAG_API_KEY>" to /query, /graph and /ready.
+    # There is no "no key = open API" mode: main.py refuses to start without it, so a
+    # deployment that forgets the key fails loudly instead of being open to everyone.
+    RAG_API_KEY = (os.getenv("RAG_API_KEY") or "").strip()
+    # Per-client (IP) limits on /query. They protect the free Groq budget
+    # (8,000 tokens/min and 200,000 tokens/day per model; one question uses ~5-7k tokens).
+    RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "10"))
+    RATE_LIMIT_PER_DAY = int(os.getenv("RATE_LIMIT_PER_DAY", "100"))
+
+    # --- STARTUP BEHAVIOUR ---
+    # true = the API refuses to start when a required service is unreachable.
+    # Use it in deployments so a broken container never receives traffic.
+    STRICT_STARTUP = os.getenv("STRICT_STARTUP", "false").strip().lower() == "true"
+
     # --- OBSERVABILITY ---
     LANGSMITH_TRACING = os.getenv("LANGSMITH_TRACING", "true")
     LANGSMITH_API_KEY = os.getenv("LANGSMITH_API_KEY", "")
@@ -73,8 +110,10 @@ class Settings:
 
 settings = Settings()
 
-# Apply LangChain environment variables for automatic tracing
-os.environ["LANGCHAIN_TRACING_V2"] = settings.LANGSMITH_TRACING
+# Apply LangChain environment variables for automatic tracing.
+# Tracing is only switched on when a key exists: without one, LangSmith logs a 401 on every step.
+_tracing_on = settings.LANGSMITH_TRACING.lower() == "true" and bool(settings.LANGSMITH_API_KEY)
+os.environ["LANGCHAIN_TRACING_V2"] = "true" if _tracing_on else "false"
 os.environ["LANGCHAIN_API_KEY"] = settings.LANGSMITH_API_KEY
 os.environ["LANGCHAIN_PROJECT"] = settings.LANGSMITH_PROJECT
 os.environ["LANGCHAIN_ENDPOINT"] = settings.LANGSMITH_ENDPOINT

@@ -1,13 +1,16 @@
 # ==============================================================================
 # ENTERPRISE AGENTIC RAG - REQUIREMENTS (Local, No GCP)
 # ==============================================================================
-# Stage 6 — Evals (final). Grows one stage at a time as the course progresses.
+# Stage 7 — Deployment prep. Local development (everything). Docker uses requirements-prod.txt.
 
 # --- CORE API & WEB FRAMEWORK ---
 fastapi                     # High-performance web framework for the API
 uvicorn[standard]           # ASGI server to run the FastAPI app
 python-dotenv               # For loading configuration from .env files
-requests                    # HTTP library for internal/external API calls
+requests                    # HTTP library for internal/external API calls (also Jina embeddings + reranker)
+slowapi                     # Rate limiting on /query (per client IP)
+redis                       # Lets slowapi keep its counters in Upstash Redis (shared across containers)
+tenacity                    # Retry with backoff for the Jina API calls
 streamlit                   # Frontend chat interface
 numpy                       # Numerical processing
 
@@ -17,7 +20,6 @@ langchain-google-genai      # LangChain integration for Gemini models
 
 # --- VECTOR DB & RETRIEVAL ---
 qdrant-client               # Vector Database for semantic search
-flashrank                   # Ultra-fast local cross-encoder for semantic reranking
 
 # --- LANGCHAIN & AGENTIC ORCHESTRATION ---
 langchain                   # Core LLM orchestration
@@ -39,7 +41,7 @@ logfire[fastapi,requests]   # Pydantic Logfire — FastAPI + requests instrument
 loguru                      # Enhanced logging for Python
 
 # --- EMBEDDINGS (SENTENCE TRANSFORMERS) ---
-sentence-transformers       # Used by FlashRank reranker internally
+sentence-transformers       # Only for EMBEDDING_MODEL=local (not in the Docker image)
 
 # --- GUARDRAILS ---
 nemoguardrails              # NVIDIA NeMo Guardrails for input/output safety rails
@@ -48,6 +50,14 @@ langchain-google-vertexai   # Required shim for NeMo Guardrails internal import 
 
 # --- LLM GATEWAY ---
 openai                      # OpenAI-compatible SDK, pointed at Cloudflare AI Gateway (cache, retries, logs; replaces Portkey)
+
+# --- CONVERSATION MEMORY (NEON POSTGRES) ---
+langgraph-checkpoint-postgres   # Durable conversation memory in Postgres (Neon)
+psycopg[binary,pool]            # PostgreSQL driver + connection pool
+
+# --- TESTS ---
+pytest                      # Test runner (tests/)
+httpx                       # Needed by FastAPI's TestClient
 
 # --- EVALUATION (EVALS) ---
 ragas                       # RAG evaluation metrics (Faithfulness, Relevancy, Context Precision/Recall, Correctness)

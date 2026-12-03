@@ -1,30 +1,50 @@
-from typing import List
+from typing import Iterator, List
+
 import logfire
+
+
+def _pieces(text: str, chunk_size: int) -> Iterator[str]:
+    """
+    Break text into pieces no longer than chunk_size, keeping the most natural boundaries:
+    paragraphs (blank lines) first, then single lines, then words.
+    Without the last two steps, a document without blank lines (HTML pages, Word files)
+    became ONE huge chunk: too big to embed well and useless for precise retrieval.
+    """
+    for paragraph in text.split("\n\n"):
+        if len(paragraph) <= chunk_size:
+            yield paragraph
+            continue
+        for line in paragraph.split("\n"):
+            while len(line) > chunk_size:
+                cut = line.rfind(" ", 0, chunk_size)
+                cut = cut if cut > 0 else chunk_size     # no space at all: hard cut
+                yield line[:cut]
+                line = line[cut:].lstrip()
+            yield line
+
 
 def chunk_text(text: str, chunk_size: int = 1500) -> List[str]:
     """
-    Simple semantic-ish chunker that splits by paragraphs.
-    Ensures chunks do not exceed the specified size.
+    Paragraph-aware chunker: packs consecutive pieces together until the next one
+    would exceed chunk_size. Every chunk is at most chunk_size characters.
     """
     with logfire.span("✂️ Text Chunking", text_length=len(text)):
-        if not text.strip(): 
+        if not text.strip():
             return []
-            
-        paragraphs = text.split("\n\n")
+
         chunks = []
-        current_chunk = ""
-        
-        for p in paragraphs:
-            if len(current_chunk) + len(p) < chunk_size:
-                current_chunk += p + "\n\n"
+        current = ""
+        for piece in _pieces(text, chunk_size):
+            piece = piece.strip()
+            if not piece:
+                continue
+            if current and len(current) + 1 + len(piece) > chunk_size:
+                chunks.append(current)
+                current = piece
             else:
-                if current_chunk.strip():
-                    chunks.append(current_chunk.strip())
-                current_chunk = p + "\n\n"
-        
-        if current_chunk.strip():
-            chunks.append(current_chunk.strip())
-            
-        valid_chunks = [c for c in chunks if c.strip()]
-        logfire.info(f"✅ Generated {len(valid_chunks)} chunks")
-        return valid_chunks
+                current = f"{current}\n{piece}" if current else piece
+        if current:
+            chunks.append(current)
+
+        logfire.info(f"✅ Generated {len(chunks)} chunks")
+        return chunks

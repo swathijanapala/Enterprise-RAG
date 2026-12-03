@@ -1,3 +1,6 @@
+import time
+from concurrent.futures import ThreadPoolExecutor
+
 import logfire
 from groq import Groq
 from langchain_groq import ChatGroq
@@ -54,7 +57,16 @@ def initialize_rails() -> None:
     )
 
     _rails = LLMRails(config, llm=guard_llm)
-    logfire.info(f"🛡️ NeMo Guardrails initialised ({settings.GROQ_GUARD_MODEL}).")
+
+    # Warm-up: NeMo loads its embedding model and indexes every Colang example on the FIRST
+    # generate() call (~1 min in a container). Doing it here means no user request pays for it.
+    # "hello" matches the greeting rail, so no LLM tokens are used.
+    # Run it in a worker thread: FastAPI calls startup handlers inside its event loop, where
+    # NeMo refuses the synchronous generate() (requests already run in worker threads).
+    start = time.time()
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pool.submit(_rails.generate, messages=[{"role": "user", "content": "hello"}]).result()
+    logfire.info(f"🛡️ NeMo Guardrails initialised and warmed up in {time.time() - start:.1f}s ({settings.GROQ_GUARD_MODEL}).")
 
 
 def guard(message: str) -> tuple[bool, str | None]:

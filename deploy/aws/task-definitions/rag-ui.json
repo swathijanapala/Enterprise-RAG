@@ -1,0 +1,33 @@
+{
+  "family": "rag-ui",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "executionRoleArn": "arn:aws:iam::436856560825:role/ecsTaskExecutionRole",
+  "cpu": "512",
+  "memory": "1024",
+  "containerDefinitions": [
+    {
+      "name": "ui",
+      "image": "436856560825.dkr.ecr.ap-southeast-2.amazonaws.com/enterprise-rag:v1",
+      "essential": true,
+      "command": ["streamlit", "run", "ui/app.py", "--server.port", "8501", "--server.address", "0.0.0.0", "--server.baseUrlPath=ui"],
+      "portMappings": [{ "containerPort": 8501, "protocol": "tcp" }],
+      "environment": [
+        { "name": "BACKEND_URL", "value": "http://rag-alb-886271122.ap-southeast-2.elb.amazonaws.com" },
+        { "name": "PYTHONUNBUFFERED", "value": "1" }
+      ],
+      "secrets": [
+        { "name": "RAG_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:RAG_API_KEY::" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/rag-ui",
+          "awslogs-region": "ap-southeast-2",
+          "awslogs-stream-prefix": "ui"
+        }
+      }
+    }
+  ]
+}

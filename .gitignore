@@ -55,3 +55,6 @@ tenvv
 
 # Logs
 *.log
+
+# Personal notes of AWS resource IDs
+aws-ids.txt

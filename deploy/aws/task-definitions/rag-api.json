@@ -1,0 +1,48 @@
+{
+  "family": "rag-api",
+  "networkMode": "awsvpc",
+  "requiresCompatibilities": ["FARGATE"],
+  "runtimePlatform": { "cpuArchitecture": "X86_64", "operatingSystemFamily": "LINUX" },
+  "executionRoleArn": "arn:aws:iam::436856560825:role/ecsTaskExecutionRole",
+  "cpu": "1024",
+  "memory": "2048",
+  "containerDefinitions": [
+    {
+      "name": "api",
+      "image": "436856560825.dkr.ecr.ap-southeast-2.amazonaws.com/enterprise-rag:v1",
+      "essential": true,
+      "portMappings": [{ "containerPort": 8080, "protocol": "tcp" }],
+      "environment": [
+        { "name": "CF_GATEWAY_ID", "value": "enterprise-rag" },
+        { "name": "STRICT_STARTUP", "value": "true" },
+        { "name": "FORWARDED_ALLOW_IPS", "value": "10.0.0.0/16" },
+        { "name": "RATE_LIMIT_PER_MINUTE", "value": "10" },
+        { "name": "RATE_LIMIT_PER_DAY", "value": "100" },
+        { "name": "LANGSMITH_TRACING", "value": "true" },
+        { "name": "LANGSMITH_PROJECT", "value": "rag-enterprise-app-prod" },
+        { "name": "PYTHONUNBUFFERED", "value": "1" }
+      ],
+      "secrets": [
+        { "name": "RAG_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:RAG_API_KEY::" },
+        { "name": "GROQ_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:GROQ_API_KEY::" },
+        { "name": "CF_ACCOUNT_ID", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:CF_ACCOUNT_ID::" },
+        { "name": "CF_AIG_TOKEN", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:CF_AIG_TOKEN::" },
+        { "name": "JINA_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:JINA_API_KEY::" },
+        { "name": "POSTGRES_URI", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:POSTGRES_URI::" },
+        { "name": "UPSTASH_REDIS_REST_URL", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:UPSTASH_REDIS_REST_URL::" },
+        { "name": "UPSTASH_REDIS_REST_TOKEN", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:UPSTASH_REDIS_REST_TOKEN::" },
+        { "name": "QDRANT_CLUSTER_ENDPOINT", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:QDRANT_CLUSTER_ENDPOINT::" },
+        { "name": "QDRANT_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:QDRANT_API_KEY::" },
+        { "name": "LANGSMITH_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:LANGSMITH_API_KEY::" }
+      ],
+      "logConfiguration": {
+        "logDriver": "awslogs",
+        "options": {
+          "awslogs-group": "/ecs/rag-api",
+          "awslogs-region": "ap-southeast-2",
+          "awslogs-stream-prefix": "api"
+        }
+      }
+    }
+  ]
+}

@@ -1,0 +1,115 @@
+name: CD
+
+# Deploys to AWS ECS Fargate whenever code lands on main (i.e. a PR is merged).
+# No AWS keys are stored in GitHub: the job signs in with GitHub's OIDC token and
+# assumes the IAM role in the AWS_ROLE_ARN repository variable. That role's trust
+# policy only accepts this repo's main branch.
+on:
+  push:
+    branches: [main]
+    paths-ignore:            # docs-only changes don't need a redeploy
+      - "**.md"
+      - "DOCS/**"
+  workflow_dispatch:         # "Run workflow" button in the Actions tab (run it on main)
+
+# Never run two deployments at the same time; a newer push waits for the current one.
+concurrency:
+  group: deploy-production
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: ap-southeast-2
+  ECR_REPOSITORY: enterprise-rag
+  ECS_CLUSTER: rag-cluster
+
+jobs:
+  # Gate: never deploy code whose tests fail.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: |
+            requirements-prod.txt
+            requirements-dev.txt
+      - name: Install dependencies
+        run: pip install -r requirements-prod.txt -r requirements-dev.txt
+      - name: Run tests
+        run: pytest -q
+
+  deploy:
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      id-token: write        # lets the job request GitHub's OIDC token
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Sign in to AWS (OIDC, no stored keys)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Log in to ECR
+        id: ecr
+        uses: aws-actions/amazon-ecr-login@v2
+
+      # One image serves both services. It is tagged with the commit SHA, so every
+      # deployment points at an exact commit and can be rolled back to it.
+      - name: Build and push the image
+        id: image
+        env:
+          IMAGE: ${{ steps.ecr.outputs.registry }}/${{ env.ECR_REPOSITORY }}:${{ github.sha }}
+        run: |
+          docker build --platform linux/amd64 -t "$IMAGE" .
+          docker push "$IMAGE"
+          echo "uri=$IMAGE" >> "$GITHUB_OUTPUT"
+
+      # The task definitions in the repo are the source of truth; only the image
+      # is swapped for the one just pushed.
+      - name: Render the API task definition
+        id: api-td
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/aws/task-definitions/rag-api.json
+          container-name: api
+          image: ${{ steps.image.outputs.uri }}
+
+      - name: Render the UI task definition
+        id: ui-td
+        uses: aws-actions/amazon-ecs-render-task-definition@v1
+        with:
+          task-definition: deploy/aws/task-definitions/rag-ui.json
+          container-name: ui
+          image: ${{ steps.image.outputs.uri }}
+
+      # Registers a new revision and rolls the service onto it. Waits until the new
+      # task passes the ALB health check; the circuit breaker rolls back on failure.
+      - name: Deploy the API
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.api-td.outputs.task-definition }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          service: rag-api
+          wait-for-service-stability: true
+          wait-for-minutes: 15
+
+      - name: Deploy the UI
+        uses: aws-actions/amazon-ecs-deploy-task-definition@v2
+        with:
+          task-definition: ${{ steps.ui-td.outputs.task-definition }}
+          cluster: ${{ env.ECS_CLUSTER }}
+          service: rag-ui
+          wait-for-service-stability: true
+          wait-for-minutes: 15
+
+      - name: Summary
+        run: |
+          echo "### 🚀 Deployed \`${GITHUB_SHA::7}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "Image: \`${{ steps.image.outputs.uri }}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "UI: http://rag-alb-886271122.ap-southeast-2.elb.amazonaws.com/ui" >> "$GITHUB_STEP_SUMMARY"

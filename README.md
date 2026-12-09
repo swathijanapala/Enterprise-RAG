@@ -1,73 +1,150 @@
-# Enterprise Agentic RAG (Taught in Stages)
+# Enterprise Agentic RAG
 
-This repository is taught **incrementally, one git branch per lesson**. Each
-branch is a small, runnable step on top of the previous one.
+A production-style **agentic RAG assistant** for technical documentation (Kubernetes Jobs, CronJobs, autoscaling and work queues). A LangGraph agent plans, retrieves, reranks and answers, behind safety guardrails, an LLM gateway, authentication and rate limits. It is measured with a RAGAS evaluation suite, and it was **deployed on AWS ECS Fargate with a GitHub Actions CI/CD pipeline**.
 
-## Lesson roadmap
+The project was built in seven stages, one branch and one PR per stage.
 
-| Stage | Branch | What you'll build |
-|---|---|---|
-| 1 | `stage-1-ingestion` | Parse local documents, chunk them, embed them, and index them into a vector database |
-| 2 | `stage-2-basic-rag` | A minimal FastAPI + LangGraph RAG agent — no reranking, no memory yet |
-| 3 | `stage-3-rerank-memory` | Add a local semantic reranker and multi-turn conversation memory |
-| **4** | **`stage-4-guardrails`** ← you are here | Add an input safety gate that blocks off-topic and jailbreak attempts |
-| 5 | `stage-5-llm-gateway` | Route all LLM calls through an LLM gateway with automatic fallback and caching |
-| 6 | `stage-6-evals` | Add a RAGAS-based evaluation suite to measure the whole system |
+<!-- Screenshots: add your images to docs/screenshots/ and they will show here -->
+<!-- ![Chat UI](docs/screenshots/ui.png) -->
+<!-- ![CD pipeline](docs/screenshots/cd-run.png) -->
 
----
+## Highlights
 
-## Stage 4 — Guardrails
+- **Agentic pipeline (LangGraph):** a Planner routes each question to retrieval, a conversational reply, or a polite decline when the question is off-topic.
+- **Two-stage retrieval:** Qdrant vector search (Jina embeddings v3, 1024-dim) → Jina reranker → top 5 chunks, with sources shown in the UI.
+- **Guardrails:** Llama Prompt Guard 2 catches prompt injection, and NeMo Guardrails catches jailbreaks and off-topic requests, before any agent LLM call is made.
+- **LLM gateway:** every agent LLM call goes through Cloudflare AI Gateway, with caching, retries and automatic fallback from `gpt-oss-120b` to `gpt-oss-20b` (Groq).
+- **Memory:** multi-turn conversations persist in Neon Postgres (LangGraph checkpointer).
+- **Production hardening:**
+  - bearer-token API key
+  - per-client rate limits shared across containers (Upstash Redis)
+  - `/health` and `/ready` checks
+  - strict startup
+- **Evaluation:** a golden dataset and the live pipeline, scored with RAGAS metrics and a guardrails test suite, shown on a Streamlit dashboard.
+- **Observability:** LangSmith traces of the LLM calls, Logfire spans for every pipeline step, and CloudWatch logs on AWS.
+- **Cloud deployment:**
+  - ECS Fargate in private subnets behind an ALB
+  - secrets in AWS Secrets Manager
+  - least-privilege IAM
+  - CI/CD through GitHub OIDC, with no AWS keys stored anywhere
 
-Adds a **NeMo Guardrails** input gate in front of the agent. Every `/query`
-call now checks the raw user message before it ever reaches the LangGraph
-pipeline — off-topic questions, jailbreak attempts, greetings, and
-capability questions are handled by canned dialog flows instead of being
-sent to an LLM at all.
+## Architecture
 
 ```mermaid
-graph TD
-    User((User)) --> UI[Streamlit UI]
-    UI --> API[FastAPI /query]
-    API --> Guard{NeMo Guardrails}
-    Guard -->|Blocked| UI
-    Guard -->|Pass| Planner{Planner Node}
-    Planner -->|Conversational| Responder[Responder Node]
-    Planner -->|Technical| Retriever[Retriever Node]
-    Retriever --> Reranker[FlashRank Local Reranker]
-    Reranker --> Responder
-    Responder --> UI
-    Responder -.-> Memory[(LangGraph MemorySaver)]
+graph TB
+    User((User)) --> UI["Streamlit UI"]
+    UI -->|"Bearer API key"| API["FastAPI /query<br/>auth · rate limit (Upstash)"]
+    API --> PG{"🛡️ Prompt Guard<br/>+ NeMo Guardrails"}
+    PG -->|blocked| UI
+    PG -->|pass| PL["🗺️ Planner"]
+    PL -->|technical| RT["🔍 Retriever"]
+    PL -->|conversational / off-topic| RS["💬 Responder"]
+    RT --> QD[("Qdrant Cloud<br/>Jina embeddings")]
+    QD --> RR["Jina Reranker"]
+    RR --> RS
+    PL & RS --> GW["Cloudflare AI Gateway<br/>cache · retries · fallback"]
+    GW --> GROQ["Groq<br/>gpt-oss-120b → 20b"]
+    RS -.-> MEM[("Neon Postgres<br/>conversation memory")]
+    MEM -.-> PL
+    RS --> API --> UI
 ```
 
-This is **input-only gating** — the guard checks the user's message before
-the graph runs; it never inspects the LLM's final answer. The classifier
-behind the gate is a fast Groq model (`llama-3.1-8b-instant`), called
-directly — it is the one piece of this codebase that never moves onto the
-LLM Gateway, even after Stage 5 introduces one for the Planner/Responder.
+## Tech stack
 
-**Still not present yet:** no LLM Gateway (Planner/Responder still call
-`ChatGroq` directly).
+| Area | Tools |
+|---|---|
+| Agent and API | LangGraph, LangChain, FastAPI, Uvicorn |
+| UI | Streamlit |
+| LLMs | Groq (`openai/gpt-oss-120b`, `gpt-oss-20b`, `llama-prompt-guard-2-86m`) via Cloudflare AI Gateway |
+| Retrieval | Qdrant Cloud, Jina Embeddings v3, Jina Reranker |
+| Safety | NeMo Guardrails, Llama Prompt Guard 2 |
+| State | Neon Postgres (memory), Upstash Redis (rate limits) |
+| Evaluation | RAGAS, golden dataset, guardrails test suite |
+| Observability | LangSmith, Pydantic Logfire, AWS CloudWatch |
+| Delivery | Docker, docker-compose, pytest, GitHub Actions (CI + CD) |
+| Cloud | AWS: ECS Fargate, ECR, ALB, VPC, NAT, Secrets Manager, IAM, CloudWatch |
 
-### 1. Install dependencies
+## AWS deployment
 
-```powershell
-pip install -r requirements.txt
+```mermaid
+flowchart LR
+    U((User)) -->|HTTP| ALB[Application Load Balancer<br/>public subnets]
+    ALB -->|/ui*| UI[rag-ui · Fargate]
+    ALB -->|/query, /health…| API[rag-api · Fargate]
+    subgraph VPC["VPC 10.0.0.0/16 — private subnets"]
+        UI
+        API
+    end
+    API --> NAT[NAT gateway] --> EXT[Groq · Cloudflare · Jina<br/>Qdrant · Neon · Upstash]
+    SM[(Secrets Manager)] -.-> API & UI
 ```
 
-### 2. Launch the app
+- **One Docker image, two services.** The API uses the image's default command. The UI's task definition overrides it to start Streamlit.
+- **Network:**
+  - Containers run in **private subnets** with no public IPs.
+  - Only the ALB is internet-facing.
+  - Security groups allow ports 8080 and 8501 **only from the ALB**.
+- **Secrets:** a single Secrets Manager secret is injected into the containers at startup. The execution role can read **only that one secret**.
+- **Real client IPs:** uvicorn trusts `X-Forwarded-For` only from the VPC range, so rate limits apply per real client IP, not per load balancer.
+
+Details, resources, cost and teardown order are in [deploy/aws/README.md](deploy/aws/README.md). The task definitions are in [deploy/aws/task-definitions/](deploy/aws/task-definitions/).
+
+### CI/CD
+
+```
+PR → CI (pytest + docker build) → merge to main
+   → CD: pytest → build image → push to ECR as :<commit-sha>
+        → register new task definitions → rolling ECS deploy → wait for health checks
+```
+
+- **CI:** [.github/workflows/ci.yml](.github/workflows/ci.yml). **CD:** [.github/workflows/cd.yml](.github/workflows/cd.yml).
+- **Sign-in:** GitHub's OIDC token is exchanged for a short-lived AWS role session. The role's trust policy accepts **only this repository's `main` branch**.
+- **Permissions:** the role can only push to one ECR repo and update two ECS services.
+- **Safe rollouts:** deployments have zero downtime, and the ECS deployment circuit breaker rolls back automatically if a new version fails its health check.
+
+## Run locally
+
+**Requirements:** Python 3.11, Docker (optional), and accounts for Groq, Qdrant Cloud and Jina. Neon, Upstash, Cloudflare AI Gateway, LangSmith and Logfire are optional or have fallbacks.
 
 ```powershell
-uvicorn app.main:app --reload --port 8000
+# 1. Configure
+copy .env.example .env        # fill in your keys
+
+# 2. Install
+uv venv; uv pip install -r requirements.txt
+
+# 3. Index the documents into Qdrant
+python -m app.ingestion.processor DATA --wipe
+
+# 4. Run the API and the UI (two terminals)
+uvicorn app.main:app --port 8000
 streamlit run ui/app.py
 ```
 
-### Verify it worked
+Or with Docker: `docker compose up --build`, which serves the API on http://localhost:8000 and the UI on http://localhost:8501.
 
-- Watch the startup logs for guardrails initializing.
-- Send an off-topic or jailbreak-style message — the response should have
-  `status: "Blocked by guardrails."` and empty `sources`.
-- Send a normal technical question — it should flow through the
-  Planner/Retriever/Responder pipeline exactly as in Stage 3, unaffected.
+**Tests:** `pytest -q`. They need no secrets or external services.
+**Evaluation dashboard:** `streamlit run evals/app.py`, with the API running.
 
-Next: check out `stage-5-llm-gateway` to route all LLM calls through a
-gateway with automatic fallback and caching.
+## API
+
+| Endpoint | Auth | Purpose |
+|---|---|---|
+| `POST /query` | Bearer key | Ask a question. Body: `{"q": "...", "thread_id": "..."}` |
+| `GET /health` | none | Liveness, used by the ALB |
+| `GET /ready` | Bearer key | Checks Qdrant, Groq, Neon, Upstash and the other dependencies |
+| `GET /graph` | Bearer key | The LangGraph structure |
+
+## Stages
+
+| # | Branch | What was added |
+|---|---|---|
+| 1 | initial commits on `main` | Parse PDF, DOCX, PPTX, HTML and TXT → chunk → embed → index into Qdrant |
+| 2 | `feature/stage-2-basic-rag` | LangGraph agent + FastAPI + Streamlit |
+| 3 | `feature/stage-3-rerank-memory` | Reranking and multi-turn memory |
+| 4 | `feature/stage-4-guardrails` | NeMo Guardrails + Prompt Guard, scoped responder, off-topic routing |
+| 5 | `feature/stage-5-llm-gateway` | Cloudflare AI Gateway: cache, retries, model fallback |
+| 6 | `feature/stage-6-evals` | Golden dataset, live-pipeline evals, guardrails eval, RAGAS dashboard |
+| 7 | `feature/stage-7-deployment` | Production prep (auth, rate limits, health checks, Neon, Upstash, Docker, tests, CI), then AWS ECS deployment and CD |
+
+More detail is in [DOCS/](DOCS/): ingestion, agent nodes, tracing, environment variables, known gotchas, reranking and guardrails.

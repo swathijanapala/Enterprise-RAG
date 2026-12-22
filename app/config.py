@@ -24,7 +24,16 @@ class Settings:
     # --- VECTOR DB (QDRANT) ---
     QDRANT_URL = os.getenv("QDRANT_CLUSTER_ENDPOINT")
     QDRANT_API_KEY = os.getenv("QDRANT_API_KEY")
-    QDRANT_COLLECTION = "enterprise_rag"
+    # Retrieval mode:
+    #   "dense"  -> Jina vectors only (collection "enterprise_rag")
+    #   "hybrid" -> Jina vectors + BM25 keyword vectors, merged with Reciprocal Rank Fusion
+    #               (collection "enterprise_rag_hybrid"; build it with: python -m app.ingestion.build_hybrid)
+    RETRIEVAL_MODE = (os.getenv("RETRIEVAL_MODE") or "dense").strip().lower()
+    if RETRIEVAL_MODE not in ("dense", "hybrid"):
+        raise ValueError(f"RETRIEVAL_MODE must be 'dense' or 'hybrid', got {RETRIEVAL_MODE!r}.")
+    QDRANT_COLLECTION = (os.getenv("QDRANT_COLLECTION") or "").strip() or (
+        "enterprise_rag_hybrid" if RETRIEVAL_MODE == "hybrid" else "enterprise_rag"
+    )
 
     # --- REASONING ENGINE (GROQ) ---
     GROQ_API_KEY = os.getenv("GROQ_API_KEY")
@@ -59,6 +68,19 @@ class Settings:
     GATEWAY_RETRY_DELAY_MS = 1000                       # first retry delay, grows exponentially
     GATEWAY_CACHE_TTL = 3600                            # seconds a cached response stays valid (min 60)
 
+    # --- LLM ROUTING (Stage 8, app/gateway/client.py) ---
+    #   planner:   Groq gpt-oss-120b -> Groq gpt-oss-20b -> Nemotron on OpenRouter
+    #   responder: Nemotron on OpenRouter only (its long prompts don't fit Groq's 8,000 tokens/minute)
+    # When every model of a call is rate-limited, /query answers "busy, try again in a minute".
+    OPENROUTER_API_KEY = (os.getenv("OPENROUTER_API_KEY") or "").strip()
+    # Free model: 20 requests/minute and 1,000/day for the whole OpenRouter account
+    # (1,000/day only after buying $10 of credits once; 50/day before that).
+    NEMOTRON_MODEL = os.getenv("NEMOTRON_MODEL", "nvidia/nemotron-3.5-super-vl:free")
+    # The planner sees only the last messages of the conversation, each cut short, so a long chat
+    # cannot push it past Groq's 8,000 tokens/minute. The responder still gets the full history.
+    PLANNER_HISTORY_MESSAGES = int(os.getenv("PLANNER_HISTORY_MESSAGES", "6"))   # last 3 questions + 3 answers
+    PLANNER_HISTORY_CHARS = int(os.getenv("PLANNER_HISTORY_CHARS", "500"))       # per message
+
     # --- EVALS (Stage 6) ---
     # The judge LLM scores answers. A separate key (JUDGE_GROQ) keeps eval runs from using up
     # the live app's Groq rate limit; the main key is used if it isn't set.
@@ -91,9 +113,13 @@ class Settings:
     # There is no "no key = open API" mode: main.py refuses to start without it, so a
     # deployment that forgets the key fails loudly instead of being open to everyone.
     RAG_API_KEY = (os.getenv("RAG_API_KEY") or "").strip()
-    # Per-client (IP) limits on /query. They protect the free Groq budget
-    # (8,000 tokens/min and 200,000 tokens/day per model; one question uses ~5-7k tokens).
-    RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", "10"))
+    # Per-client (IP) limits on /query.
+    # Burst limit: the most questions in one minute (stops sudden spikes). Rate limit: the total per day.
+    # 20/minute fits the free tiers: the planner (~1,000 tokens with the history limit) runs on Groq
+    # (8,000 tokens/minute per model), and the responder on Nemotron (OpenRouter: 20 requests/minute).
+    # Every user of the Streamlit UI reaches the API from the UI's one IP, so they share these limits.
+    # RATE_LIMIT_PER_MINUTE is the Stage 7 name, still accepted.
+    BURST_LIMIT_PER_MINUTE = int(os.getenv("BURST_LIMIT_PER_MINUTE") or os.getenv("RATE_LIMIT_PER_MINUTE") or "20")
     RATE_LIMIT_PER_DAY = int(os.getenv("RATE_LIMIT_PER_DAY", "100"))
 
     # --- STARTUP BEHAVIOUR ---

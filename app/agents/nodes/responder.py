@@ -1,7 +1,7 @@
 import logfire
 from app.agents.state import AgentState, split_history
 from app.config import settings
-from app.gateway import complete
+from app.gateway import RESPONDER_CHAIN, complete
 
 # Layer 3 of the guardrails: even if a message slips past the gate in main.py,
 # the answering model itself refuses to leave its scope or change persona.
@@ -61,8 +61,9 @@ def generate_node(state: AgentState):
             if len(full_context) + len(doc) < max_context_chars:
                 full_context += doc + "\n\n"
             else:
-                logfire.warning("Context truncated to fit Groq TPM limits.")
-                break
+                # Skip only this chunk: smaller ones after it may still fit.
+                logfire.warning(f"Chunk of {len(doc)} characters skipped: it does not fit the context limit.")
+                continue
 
         prompt = f"""
         You are a Senior Technical Architect.
@@ -79,9 +80,12 @@ def generate_node(state: AgentState):
         "{user_msg}"
         """
 
-    # Errors propagate to main.py, which logs them and returns a friendly error response.
+    # Errors propagate to main.py, which logs them and returns a friendly error response
+    # (or "busy, try again in a minute" for LLMBusyError).
     with logfire.span("✍️ LLM Synthesis"):
-        result = complete(prompt, temperature=0.1, feature="responder")
+        # Nemotron on OpenRouter (RESPONDER_CHAIN): its free tier counts requests, not tokens,
+        # so the long RAG prompt no longer eats Groq's 8,000 tokens/minute.
+        result = complete(prompt, temperature=0.1, feature="responder", chain=RESPONDER_CHAIN)
 
     plan_update = list(state["plan"])
     if result.cache_hit:

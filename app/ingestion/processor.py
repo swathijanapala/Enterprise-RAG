@@ -9,6 +9,9 @@ from qdrant_client.http import models
 
 from app.config import settings
 from app.services.retrieval.embedding import embed_texts, get_embedding_dim
+from app.services.retrieval.sparse import (
+    DENSE_VECTOR, SPARSE_VECTOR, hybrid_collection_config, sparse_embed_texts,
+)
 from app.ingestion.loaders.pdf import parse_pdf
 from app.ingestion.loaders.html import parse_html
 from app.ingestion.loaders.text import parse_text
@@ -76,6 +79,12 @@ def process_file(file_path: str, filename: str, source_type: str):
             # 4. Embed and index in Qdrant
             with logfire.span("Vectorizing & Indexing"):
                 embeddings = embed_texts(chunks)
+                if settings.RETRIEVAL_MODE == "hybrid":
+                    # Named vectors: Jina ("dense") + BM25 ("bm25")
+                    sparse = sparse_embed_texts(chunks)
+                    vectors = [{DENSE_VECTOR: d, SPARSE_VECTOR: s} for d, s in zip(embeddings, sparse)]
+                else:
+                    vectors = embeddings
                 points = [
                     models.PointStruct(
                         id=str(uuid.uuid4()),
@@ -86,7 +95,7 @@ def process_file(file_path: str, filename: str, source_type: str):
                             "source_type": source_type,
                         },
                     )
-                    for chunk, vector in zip(chunks, embeddings)
+                    for chunk, vector in zip(chunks, vectors)
                 ]
 
                 qdrant_client.upsert(
@@ -125,16 +134,22 @@ def run_universal_ingestion(base_dir: str, explicit_source_type: str = None, wip
         # Recreate collection — dimension resolved at runtime after embedding model probe
         if not qdrant_client.collection_exists(settings.QDRANT_COLLECTION):
             dim = get_embedding_dim()
-            qdrant_client.create_collection(
-                collection_name=settings.QDRANT_COLLECTION,
-                vectors_config=models.VectorParams(
-                    size=dim,
-                    distance=models.Distance.COSINE,
-                ),
-            )
+            if settings.RETRIEVAL_MODE == "hybrid":
+                qdrant_client.create_collection(
+                    collection_name=settings.QDRANT_COLLECTION,
+                    **hybrid_collection_config(dim),
+                )
+            else:
+                qdrant_client.create_collection(
+                    collection_name=settings.QDRANT_COLLECTION,
+                    vectors_config=models.VectorParams(
+                        size=dim,
+                        distance=models.Distance.COSINE,
+                    ),
+                )
             logfire.info(
                 f"Created collection '{settings.QDRANT_COLLECTION}' "
-                f"({dim}-dim, Cosine)."
+                f"({dim}-dim, Cosine, mode={settings.RETRIEVAL_MODE})."
             )
 
         # Route to sub-folders or treat the whole dir as one source

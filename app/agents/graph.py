@@ -1,3 +1,5 @@
+import time
+
 import logfire
 from langgraph.graph import StateGraph, END
 from langgraph.checkpoint.memory import MemorySaver
@@ -52,7 +54,31 @@ workflow.add_edge("responder", END)
 #   - Postgres (Neon) when POSTGRES_URI is set: survives restarts and is shared by every
 #     API container behind a load balancer (needed for deployment).
 #   - MemorySaver otherwise: in RAM, lost on restart, separate per container.
+
+# Neon's free plan sleeps after 5 idle minutes and closes every connection. The pool would then try
+# its dead connections one by one, waiting longer after each failure, and give up after 15 s, so the
+# first question after a pause failed. After 4 idle minutes we test them all at once instead.
+MEMORY_IDLE_SECONDS = 240
+_memory_pool = None                 # set by create_checkpointer when memory is on Postgres
+_last_question = time.monotonic()
+
+
+def refresh_memory_pool() -> None:
+    """Call before each question: after a long pause, drop the connections Neon closed (fresh ones open)."""
+    global _last_question
+    now = time.monotonic()
+    idle, _last_question = now - _last_question, now
+    if _memory_pool is None or idle < MEMORY_IDLE_SECONDS:
+        return
+    try:
+        _memory_pool.check()
+        logfire.info(f"🔄 Memory DB idle for {idle / 60:.0f} min: dropped closed connections, opening fresh ones.")
+    except Exception as e:
+        logfire.warning(f"⚠️ Memory DB connection check failed: {e}")
+
+
 def create_checkpointer():
+    global _memory_pool
     if not settings.POSTGRES_URI:
         logfire.warning("⚠️ POSTGRES_URI not set: conversation memory is in RAM and lost on restart.")
         return MemorySaver()
@@ -79,6 +105,7 @@ def create_checkpointer():
             if "checkpoint_migrations_pkey" not in str(e):
                 raise
         logfire.info("🗄️ Conversation memory: Postgres (Neon).")
+        _memory_pool = pool
         return saver
     except Exception as e:
         logfire.warning(f"⚠️ Postgres unavailable ({e}); falling back to in-memory MemorySaver.")

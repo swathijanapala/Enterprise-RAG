@@ -13,19 +13,35 @@ client = QdrantClient(
 
 def search_enterprise_knowledge(query: str, limit: int = 8):
     """
-    Performs a high-precision search in the enterprise knowledge base.
-    Uses the modern query_points interface.
+    Search the enterprise knowledge base with query_points.
+
+    dense:  nearest Jina vectors.
+    hybrid: Qdrant runs a Jina search and a BM25 keyword search (limit * 2 candidates each),
+            then merges the two ranked lists with Reciprocal Rank Fusion (RRF) and returns the
+            top `limit`. In hybrid mode `score` is the RRF score, not cosine similarity.
     """
     try:
         query_vector = embed_query(query)
 
-        # Using query_points - the modern standard for Qdrant
-        response = client.query_points(
-            collection_name=settings.QDRANT_COLLECTION,
-            query=query_vector,
-            limit=limit,
-            with_payload=True # JSON
-        )
+        if settings.RETRIEVAL_MODE == "hybrid":
+            from app.services.retrieval.sparse import DENSE_VECTOR, SPARSE_VECTOR, sparse_embed_query
+            response = client.query_points(
+                collection_name=settings.QDRANT_COLLECTION,
+                prefetch=[
+                    models.Prefetch(query=query_vector, using=DENSE_VECTOR, limit=limit * 2),
+                    models.Prefetch(query=sparse_embed_query(query), using=SPARSE_VECTOR, limit=limit * 2),
+                ],
+                query=models.FusionQuery(fusion=models.Fusion.RRF),
+                limit=limit,
+                with_payload=True,
+            )
+        else:
+            response = client.query_points(
+                collection_name=settings.QDRANT_COLLECTION,
+                query=query_vector,
+                limit=limit,
+                with_payload=True # JSON
+            )
 
         results = []
         for res in response.points:

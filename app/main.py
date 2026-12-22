@@ -25,7 +25,8 @@ from slowapi.errors import RateLimitExceeded
 from slowapi.util import get_remote_address
 
 from app.config import settings
-from app.agents.graph import rag_agent
+from app.agents.graph import rag_agent, refresh_memory_pool
+from app.gateway import LLMBusyError
 from app.guardrails import initialize_rails, guard
 from app.health import ready_router, router as health_router
 from app.logging import set_request_id
@@ -64,10 +65,17 @@ def _make_limiter() -> Limiter:
     if settings.redis_url:
         try:
             import redis
+            from redis.backoff import ExponentialBackoff
+            from redis.retry import Retry
 
             redis.Redis.from_url(settings.redis_url, socket_connect_timeout=5).ping()   # really reachable?
             logfire.info("🚦 Rate limiting: Upstash Redis (shared counters).")
-            return Limiter(key_func=get_remote_address, storage_uri=settings.redis_url)
+            # Upstash closes idle connections, and redis-py does not retry by default, so one closed
+            # connection became an HTTP 500. Now: PING a connection idle for 30+ s before using it,
+            # retry a failed command on a fresh connection, and count in memory if Redis is really down.
+            options = {"health_check_interval": 30, "retry": Retry(ExponentialBackoff(), 2)}
+            return Limiter(key_func=get_remote_address, storage_uri=settings.redis_url,
+                           storage_options=options, in_memory_fallback_enabled=True)
         except Exception as e:
             logfire.warning(f"⚠️ Redis unavailable ({e}); rate limiting falls back to in-memory counters.")
     else:
@@ -76,7 +84,8 @@ def _make_limiter() -> Limiter:
 
 
 limiter = _make_limiter()
-QUERY_LIMITS = f"{settings.RATE_LIMIT_PER_MINUTE}/minute;{settings.RATE_LIMIT_PER_DAY}/day"
+QUERY_LIMITS = f"{settings.BURST_LIMIT_PER_MINUTE}/minute;{settings.RATE_LIMIT_PER_DAY}/day"
+BUSY_REPLY = "The assistant is busy right now. Please try again in a minute."
 
 
 # ── App ────────────────────────────────────────────────────────────────────────
@@ -180,8 +189,12 @@ def query(request: Request, body: QueryRequest):
             }
 
         # Gate 2: LangGraph RAG pipeline
-        # Run the graph synchronously to preserve Logfire context variables
-        final_output = rag_agent.invoke(initial_state, config=config)
+        refresh_memory_pool()
+        # Run the graph synchronously to preserve Logfire context variables.
+        # durability="exit": save the conversation once, when the run ends. The default saves after
+        # every step (several database calls per question), and LangGraph's Postgres saver runs one
+        # database call at a time for the whole app, so with many users the saves queued up.
+        final_output = rag_agent.invoke(initial_state, config=config, durability="exit")
 
         return {
             "question": q,
@@ -189,6 +202,18 @@ def query(request: Request, body: QueryRequest):
             "thought_process": final_output.get("plan"),
             "status": final_output.get("status"),
             "sources": final_output.get("documents", [])
+        }
+    except LLMBusyError as e:
+        # Every model of a call hit its rate limit (Groq and OpenRouter free tiers), or Prompt Guard
+        # is still full after waiting. Not a bug: the limits reset within a minute.
+        # Status "busy" lets the eval scripts wait and retry.
+        logfire.warning(f"⏳ All models busy, asked the user to retry | {e}")
+        return {
+            "question": q,
+            "answer": BUSY_REPLY,
+            "thought_process": ["All models are busy (rate limits reached)"],
+            "status": "busy",
+            "sources": []
         }
     except Exception as e:
         logfire.error(f"❌ Backend Execution Failed: {e}")

@@ -16,7 +16,7 @@
         { "name": "CF_GATEWAY_ID", "value": "enterprise-rag" },
         { "name": "STRICT_STARTUP", "value": "true" },
         { "name": "FORWARDED_ALLOW_IPS", "value": "10.0.0.0/16" },
-        { "name": "RATE_LIMIT_PER_MINUTE", "value": "10" },
+        { "name": "BURST_LIMIT_PER_MINUTE", "value": "20" },
         { "name": "RATE_LIMIT_PER_DAY", "value": "100" },
         { "name": "LANGSMITH_TRACING", "value": "true" },
         { "name": "LANGSMITH_PROJECT", "value": "rag-enterprise-app-prod" },
@@ -33,6 +33,7 @@
         { "name": "UPSTASH_REDIS_REST_TOKEN", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:UPSTASH_REDIS_REST_TOKEN::" },
         { "name": "QDRANT_CLUSTER_ENDPOINT", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:QDRANT_CLUSTER_ENDPOINT::" },
         { "name": "QDRANT_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:QDRANT_API_KEY::" },
+        { "name": "OPENROUTER_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:OPENROUTER_API_KEY::" },
         { "name": "LANGSMITH_API_KEY", "valueFrom": "arn:aws:secretsmanager:ap-southeast-2:436856560825:secret:rag/app-secrets-GePEnW:LANGSMITH_API_KEY::" }
       ],
       "logConfiguration": {

@@ -60,7 +60,18 @@ def _check_qdrant() -> ConnectionResult:
         client = QdrantClient(url=settings.QDRANT_URL, api_key=settings.QDRANT_API_KEY, timeout=5)
         if not client.collection_exists(settings.QDRANT_COLLECTION):
             return ConnectionResult("qdrant", False, f"collection '{settings.QDRANT_COLLECTION}' not found: run ingestion")
-        size = client.get_collection(settings.QDRANT_COLLECTION).config.params.vectors.size
+        vectors = client.get_collection(settings.QDRANT_COLLECTION).config.params.vectors
+        if settings.RETRIEVAL_MODE == "hybrid":
+            # Hybrid collections have named vectors: {"dense": VectorParams} plus a sparse "bm25".
+            from app.services.retrieval.sparse import DENSE_VECTOR
+            if not isinstance(vectors, dict) or DENSE_VECTOR not in vectors:
+                return ConnectionResult("qdrant", False, f"'{settings.QDRANT_COLLECTION}' is not a hybrid collection: "
+                                        "run python -m app.ingestion.build_hybrid")
+            vectors = vectors[DENSE_VECTOR]
+        elif isinstance(vectors, dict):
+            return ConnectionResult("qdrant", False, f"'{settings.QDRANT_COLLECTION}' has named vectors: "
+                                    "set RETRIEVAL_MODE=hybrid or use the dense collection")
+        size = vectors.size
         from app.services.retrieval.embedding import get_embedding_dim
 
         if size != get_embedding_dim():
@@ -70,20 +81,37 @@ def _check_qdrant() -> ConnectionResult:
                 f"collection is {size}-dim but EMBEDDING_MODEL={settings.EMBEDDING_MODEL} makes "
                 f"{get_embedding_dim()}-dim vectors: re-run ingestion with --wipe",
             )
-        return ConnectionResult("qdrant", True, f"Qdrant reachable ({size}-dim collection)")
+        return ConnectionResult("qdrant", True, f"Qdrant reachable ({size}-dim, {settings.RETRIEVAL_MODE} collection)")
     except Exception as e:
         return ConnectionResult("qdrant", False, str(e)[:160])
 
 
-def _check_llm_gateway() -> ConnectionResult:
-    """One tiny completion. Cloudflare caches it, so repeated checks cost no model tokens."""
+def _probe_llm(name: str, target_name: str, required: bool) -> ConnectionResult:
+    """One tiny completion through the gateway. Cloudflare caches it, so repeated checks cost no tokens.
+    A rate-limited model counts as reachable: being busy for a minute is not an outage."""
     try:
-        from app.gateway import complete
-
-        reply = complete("Reply with the single word: ok", feature="healthcheck")
-        return ConnectionResult("llm_gateway", True, f"Cloudflare gateway reachable (model={reply.model}, cache_hit={reply.cache_hit})")
+        import app.gateway as gw   # imported here: it raises at import time when its settings are missing
     except Exception as e:
-        return ConnectionResult("llm_gateway", False, str(e)[:160])
+        return ConnectionResult(name, False, str(e)[:160], required=required)
+    try:
+        reply = gw.complete("Reply with the single word: ok", feature="healthcheck",
+                            chain=(getattr(gw, target_name),))
+        return ConnectionResult(name, True, f"reachable via Cloudflare gateway (model={reply.model}, "
+                                f"cache_hit={reply.cache_hit})", required=required)
+    except gw.LLMBusyError:
+        return ConnectionResult(name, True, "reachable, but rate-limited right now", required=required)
+    except Exception as e:
+        return ConnectionResult(name, False, str(e)[:160], required=required)
+
+
+def _check_llm_groq() -> ConnectionResult:
+    # Not required: the planner falls back to Nemotron when Groq is down.
+    return _probe_llm("llm_groq", "GROQ_PRIMARY", required=False)
+
+
+def _check_llm_openrouter() -> ConnectionResult:
+    # Required: the responder uses Nemotron only.
+    return _probe_llm("llm_openrouter", "NEMOTRON", required=True)
 
 
 def _jina(url: str, body: dict) -> dict:
@@ -123,11 +151,11 @@ def _check_jina_reranker() -> ConnectionResult:
 
 
 _CHECKERS: list[Callable[[], ConnectionResult]] = [
-    _check_postgres, _check_redis, _check_qdrant, _check_llm_gateway,
+    _check_postgres, _check_redis, _check_qdrant, _check_llm_groq, _check_llm_openrouter,
     _check_jina_embeddings, _check_jina_reranker,
 ]
 
-_CACHE_SECONDS = 60   # a load balancer probing /ready every few seconds must not hammer Groq, Jina and Qdrant
+_CACHE_SECONDS = 60   # a load balancer probing /ready every few seconds must not hammer Groq, OpenRouter, Jina and Qdrant
 _cache: tuple[float, dict[str, ConnectionResult]] | None = None
 
 

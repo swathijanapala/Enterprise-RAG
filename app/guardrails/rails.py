@@ -2,16 +2,21 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 
 import logfire
-from groq import Groq
+from groq import Groq, RateLimitError
 from langchain_groq import ChatGroq
 from nemoguardrails import RailsConfig, LLMRails
 
 from app.config import settings
+from app.gateway import LLMBusyError
 from app.guardrails.colang_rules import COLANG_CONTENT, YAML_CONTENT, RAIL_INDICATORS
 
 
 _rails: LLMRails | None = None
-_groq = Groq(api_key=settings.GROQ_API_KEY)
+_groq = Groq(api_key=settings.GROQ_API_KEY, max_retries=0)   # prompt_guard_score decides when to retry
+
+# Groq's free tier allows Prompt Guard only a few checks a minute and a limited number a day. When the
+# minute is full, Groq says how long to wait (a few seconds); a longer wait means the daily limit is used up.
+PROMPT_GUARD_MAX_WAIT = 10   # seconds
 
 # Same text as 'define bot refuse jailbreak' in colang_rules.py, so the reply is consistent.
 JAILBREAK_REFUSAL = (
@@ -20,21 +25,44 @@ JAILBREAK_REFUSAL = (
 )
 
 
+def _groq_wait_seconds(error: RateLimitError) -> float | None:
+    """How long Groq asked us to wait (its 'retry-after' header), or None if it did not say."""
+    try:
+        return float(error.response.headers.get("retry-after"))
+    except (TypeError, ValueError):
+        return None
+
+
 def prompt_guard_score(message: str) -> float:
     """
     Layer 1: ask Llama Prompt Guard 2 how likely the message is a jailbreak / prompt injection.
-    The model's reply is just a number like '0.9993'. Returns 0.0 if the call fails,
-    so a Groq outage doesn't take the whole app down (NeMo still runs after this).
+    The model's reply is just a number like '0.9993'.
+
+    - Per-minute limit hit: wait as long as Groq asks and try once more. Still full: raise LLMBusyError,
+      so the user is told to try again in a minute instead of getting an answer nobody checked.
+    - Daily limit used up, or any other failure (e.g. a Groq outage): return 0.0 (skip this check) so the
+      app keeps working; waiting cannot help, and the NeMo rules still run after this.
     """
-    try:
-        r = _groq.chat.completions.create(
-            model=settings.PROMPT_GUARD_MODEL,
-            messages=[{"role": "user", "content": message}],
-        )
-        return float(r.choices[0].message.content.strip())
-    except Exception as e:
-        logfire.warning(f"⚠️ Prompt Guard unavailable, skipping: {e}")
-        return 0.0
+    for attempt in (1, 2):
+        try:
+            r = _groq.chat.completions.create(
+                model=settings.PROMPT_GUARD_MODEL,
+                messages=[{"role": "user", "content": message}],
+            )
+            return float(r.choices[0].message.content.strip())
+        except RateLimitError as e:
+            wait = _groq_wait_seconds(e)
+            if wait is not None and wait > PROMPT_GUARD_MAX_WAIT:
+                logfire.error(f"🚨 Prompt Guard daily limit used up (Groq says wait {wait:.0f} s); skipping the check.")
+                return 0.0
+            if attempt == 2:
+                raise LLMBusyError("Prompt Guard is rate-limited (per-minute limit)") from e
+            wait = wait or 2
+            logfire.warning(f"⏳ Prompt Guard rate-limited; waiting {wait:.0f} s and trying again.")
+            time.sleep(wait)
+        except Exception as e:
+            logfire.warning(f"⚠️ Prompt Guard unavailable, skipping: {e}")
+            return 0.0
 
 
 def initialize_rails() -> None:

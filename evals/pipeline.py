@@ -34,16 +34,31 @@ def new_run_id() -> str:
     return uuid.uuid4().hex[:8]
 
 
+MAX_ATTEMPTS = 3          # tries per question when the app answers "busy" or "error"
+RETRY_WAIT = 60           # seconds; the free-tier rate limits reset every minute
+
+
 def query_api(question: str, thread_id: str) -> dict:
-    """POST one question to the live app and return its JSON response."""
-    resp = requests.post(
-        settings.EVAL_API_URL,
-        json={"q": question, "thread_id": thread_id},
-        headers={"Authorization": f"Bearer {settings.RAG_API_KEY}"},   # the API requires the key
-        timeout=REQUEST_TIMEOUT,
-    )
-    resp.raise_for_status()
-    return resp.json()
+    """
+    POST one question to the live app and return its JSON response.
+    main.py answers HTTP 200 with status "busy" when every model hit its rate limit
+    (Groq 8,000 tokens/minute, OpenRouter 20 requests/minute) and "error" when the pipeline
+    failed. Both are usually gone a minute later, so wait and retry instead of scoring them.
+    """
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        resp = requests.post(
+            settings.EVAL_API_URL,
+            json={"q": question, "thread_id": thread_id},
+            headers={"Authorization": f"Bearer {settings.RAG_API_KEY}"},   # the API requires the key
+            timeout=REQUEST_TIMEOUT,
+        )
+        resp.raise_for_status()
+        data = resp.json()
+        if data.get("status") not in ("busy", "error") or attempt == MAX_ATTEMPTS:
+            return data
+        logfire.warning(f"⚠️ Status '{data.get('status')}' (attempt {attempt}) — retrying in {RETRY_WAIT}s")
+        time.sleep(RETRY_WAIT)
+    return data
 
 
 def detect_tool(thought_process: list) -> str:

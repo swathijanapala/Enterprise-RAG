@@ -15,9 +15,10 @@ WORKDIR /app
 COPY requirements-prod.txt .
 RUN uv pip install --system --no-cache -r requirements-prod.txt
 
-# Bake NeMo's small embedding model (~90 MB) into the image so startup doesn't download it.
+# Bake NeMo's small embedding model (~90 MB) and the BM25 model used by RETRIEVAL_MODE=hybrid
+# into the image so startup doesn't download them.
 ENV FASTEMBED_CACHE_PATH=/app/.cache/fastembed
-RUN python -c "from fastembed import TextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2')"
+RUN python -c "from fastembed import TextEmbedding, SparseTextEmbedding; TextEmbedding('sentence-transformers/all-MiniLM-L6-v2'); SparseTextEmbedding('Qdrant/bm25')"
 
 # Layer: source code.
 COPY app/ ./app/
